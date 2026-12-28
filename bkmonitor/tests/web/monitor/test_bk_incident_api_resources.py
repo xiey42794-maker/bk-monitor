@@ -121,6 +121,7 @@ def test_processor_incident_callbacks_use_bkmonitor_api_routes():
     assert 'action = "/incident/bkmonitor_api/update_incident_detail/"' in resource_source
     assert 'method = "POST"' in resource_source
     assert 'method = "PUT"' not in resource_source
+    assert "monitor_document_id = serializers.CharField(" in resource_source
 
     resource_start = source.index("class GetIncidentSnapshotResource")
     resource_end = source.index("class GetConfigResource", resource_start)

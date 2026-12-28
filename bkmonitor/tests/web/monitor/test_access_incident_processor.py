@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
 
+from alarm_backends.service.access.incident import processor as processor_module
 from alarm_backends.service.access.incident.processor import AccessIncidentProcess
 
 
@@ -80,6 +81,11 @@ class TestAccessIncidentProcessor(SimpleTestCase):
         self.processor.update_alert_incident_relations = lambda *args, **kwargs: {}
         self.processor.generate_incident_labels = lambda *args, **kwargs: None
         self.processor.generate_alert_operations = lambda *args, **kwargs: None
+        # ResourceRoot raises on hasattr(..., "__func__"), so patch api with a plain Mock.
+        self.mock_api = Mock()
+        api_patcher = patch.object(processor_module, "api", self.mock_api)
+        api_patcher.start()
+        self.addCleanup(api_patcher.stop)
 
     @patch("alarm_backends.service.access.incident.processor.AlertDocument.mget")
     def test_get_snapshot_alert_documents_batches_unique_alert_ids(self, mock_mget):
@@ -158,33 +164,31 @@ class TestAccessIncidentProcessor(SimpleTestCase):
             },
         }
 
-    @patch("alarm_backends.service.access.incident.processor.api")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshot")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshotDocument", _FakeSnapshotDocument)
     @patch("alarm_backends.service.access.incident.processor.IncidentDocument", _FakeIncidentDocument)
     @patch("alarm_backends.service.access.incident.processor.IncidentOperationManager.record_create_incident")
-    def test_create_incident_passes_send_notice_flag(self, mock_record_create, mock_snapshot_model, mock_api):
+    def test_create_incident_passes_send_notice_flag(self, mock_record_create, mock_snapshot_model):
         mock_snapshot_model.side_effect = lambda payload: SimpleNamespace(alert_entity_mapping={})
-        mock_api.bkdata.update_incident_detail = Mock()
+        self.mock_api.bkdata.update_incident_detail = Mock()
 
         self.processor.create_incident(self._base_sync_info())
 
         self.assertFalse(mock_record_create.call_args.kwargs["should_send_notice"])
         self.assertIn("notice_config", mock_record_create.call_args.kwargs)
 
-    @patch("alarm_backends.service.access.incident.processor.api")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshot")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshotDocument", _FakeSnapshotDocument)
     @patch("alarm_backends.service.access.incident.processor.IncidentDocument", _FakeIncidentDocument)
     @patch("alarm_backends.service.access.incident.processor.IncidentOperationManager.record_create_incident")
-    def test_create_incident_reads_timeout_from_api_resources(self, mock_record_create, mock_snapshot_model, mock_api):
+    def test_create_incident_reads_timeout_from_api_resources(self, mock_record_create, mock_snapshot_model):
         mock_snapshot_model.side_effect = lambda payload: SimpleNamespace(alert_entity_mapping={})
         get_incident_snapshot = Mock(
             TIMEOUT=300,
             return_value={"incident_alerts": [{"id": 177}], "rca_summary": {"bk_biz_ids": [132]}},
         )
         update_incident_detail = Mock(TIMEOUT=300)
-        mock_api.bkdata = SimpleNamespace(
+        self.mock_api.bkdata = SimpleNamespace(
             get_incident_snapshot=get_incident_snapshot,
             update_incident_detail=update_incident_detail,
         )
@@ -198,17 +202,16 @@ class TestAccessIncidentProcessor(SimpleTestCase):
         mock_record_create.assert_called_once()
 
     @patch("alarm_backends.service.access.incident.processor.time.time", return_value=1710000099)
-    @patch("alarm_backends.service.access.incident.processor.api")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshot")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshotDocument", _FakeSnapshotDocument)
     @patch("alarm_backends.service.access.incident.processor.IncidentDocument", _FakeIncidentDocument)
     @patch("alarm_backends.service.access.incident.processor.IncidentOperationManager.record_create_incident")
     def test_create_incident_routes_bkfara_notice_to_bk_incident(
-        self, mock_record_create, mock_snapshot_model, mock_api, mock_time
+        self, mock_record_create, mock_snapshot_model, mock_time
     ):
         mock_snapshot_model.side_effect = lambda payload: SimpleNamespace(alert_entity_mapping={})
-        mock_api.bkdata.update_incident_detail = Mock()
-        mock_api.bk_incident.update_incident_detail = Mock()
+        self.mock_api.bkdata.update_incident_detail = Mock()
+        self.mock_api.bk_incident.update_incident_detail = Mock()
         sync_info = self._base_sync_info()
         sync_info["notice_source"] = "bkfara"
         sync_info["incident_info"]["scope_id"] = "bkcc_132"
@@ -216,49 +219,51 @@ class TestAccessIncidentProcessor(SimpleTestCase):
 
         self.processor.create_incident(sync_info)
 
-        mock_api.bk_incident.update_incident_detail.assert_called_once()
-        self.assertEqual(mock_api.bk_incident.update_incident_detail.call_args.kwargs["assignees"], [])
-        self.assertEqual(mock_api.bk_incident.update_incident_detail.call_args.kwargs["handlers"], [])
-        self.assertEqual(mock_api.bk_incident.update_incident_detail.call_args.kwargs["labels"], [])
+        self.mock_api.bk_incident.update_incident_detail.assert_called_once()
+        self.assertEqual(self.mock_api.bk_incident.update_incident_detail.call_args.kwargs["assignees"], [])
+        self.assertEqual(self.mock_api.bk_incident.update_incident_detail.call_args.kwargs["handlers"], [])
+        self.assertEqual(self.mock_api.bk_incident.update_incident_detail.call_args.kwargs["labels"], [])
         self.assertEqual(
-            mock_api.bk_incident.update_incident_detail.call_args.kwargs["bkmonitor_received_time"], 1710000099
+            self.mock_api.bk_incident.update_incident_detail.call_args.kwargs["bkmonitor_received_time"], 1710000099
         )
-        self.assertNotIn("incident_name", mock_api.bk_incident.update_incident_detail.call_args.kwargs)
-        self.assertNotIn("incident_reason", mock_api.bk_incident.update_incident_detail.call_args.kwargs)
-        self.assertNotIn("level", mock_api.bk_incident.update_incident_detail.call_args.kwargs)
-        self.assertNotIn("status", mock_api.bk_incident.update_incident_detail.call_args.kwargs)
-        self.assertNotIn("bk_biz_id", mock_api.bk_incident.update_incident_detail.call_args.kwargs)
-        mock_api.bkdata.update_incident_detail.assert_not_called()
+        self.assertNotIn("incident_name", self.mock_api.bk_incident.update_incident_detail.call_args.kwargs)
+        self.assertNotIn("incident_reason", self.mock_api.bk_incident.update_incident_detail.call_args.kwargs)
+        self.assertNotIn("level", self.mock_api.bk_incident.update_incident_detail.call_args.kwargs)
+        self.assertNotIn("status", self.mock_api.bk_incident.update_incident_detail.call_args.kwargs)
+        self.assertEqual(self.mock_api.bk_incident.update_incident_detail.call_args.kwargs["bk_biz_id"], 132)
+        self.assertEqual(
+            self.mock_api.bk_incident.update_incident_detail.call_args.kwargs["monitor_document_id"], "17100000001001"
+        )
+        self.mock_api.bkdata.update_incident_detail.assert_not_called()
         self.assertEqual(mock_record_create.call_args.kwargs["incident_document"].extra_info["notice_source"], "bkfara")
         self.assertEqual(mock_record_create.call_args.kwargs["incident_document"].extra_info["scope_id"], "bkcc_132")
         self.assertEqual(mock_record_create.call_args.kwargs["incident_document"].extra_info["task_id"], 9876)
         self.assertFalse(mock_record_create.call_args.kwargs["should_send_notice"])
 
-    @patch("alarm_backends.service.access.incident.processor.api")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshot")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshotDocument", _FakeSnapshotDocument)
     @patch("alarm_backends.service.access.incident.processor.IncidentDocument", _FakeIncidentDocument)
     @patch("alarm_backends.service.access.incident.processor.IncidentOperationManager.record_create_incident")
     def test_create_incident_without_notice_source_keeps_bkdata_route(
-        self, mock_record_create, mock_snapshot_model, mock_api
+        self, mock_record_create, mock_snapshot_model
     ):
         mock_snapshot_model.side_effect = lambda payload: SimpleNamespace(alert_entity_mapping={})
-        mock_api.bkdata.update_incident_detail = Mock()
-        mock_api.bk_incident.update_incident_detail = Mock()
+        self.mock_api.bkdata.update_incident_detail = Mock()
+        self.mock_api.bk_incident.update_incident_detail = Mock()
 
         self.processor.create_incident(self._base_sync_info())
 
-        mock_api.bkdata.update_incident_detail.assert_called_once()
-        mock_api.bk_incident.update_incident_detail.assert_not_called()
+        self.mock_api.bkdata.update_incident_detail.assert_called_once()
+        self.mock_api.bk_incident.update_incident_detail.assert_not_called()
+        self.assertNotIn("monitor_document_id", self.mock_api.bkdata.update_incident_detail.call_args.kwargs)
         self.assertFalse(mock_record_create.call_args.kwargs["should_send_notice"])
 
-    @patch("alarm_backends.service.access.incident.processor.api")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshot")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshotDocument", _FakeSnapshotDocument)
     @patch("alarm_backends.service.access.incident.processor.IncidentOperationManager.record_update_incident")
-    def test_update_incident_passes_send_notice_flag(self, mock_record_update, mock_snapshot_model, mock_api):
+    def test_update_incident_passes_send_notice_flag(self, mock_record_update, mock_snapshot_model):
         mock_snapshot_model.side_effect = lambda payload: SimpleNamespace(alert_entity_mapping={})
-        mock_api.bkdata.update_incident_detail = Mock()
+        self.mock_api.bkdata.update_incident_detail = Mock()
         incident_document = _FakeIncidentDocument(
             incident_id=1001,
             incident_name="故障A",
@@ -292,15 +297,14 @@ class TestAccessIncidentProcessor(SimpleTestCase):
         self.assertIn("notice_config", mock_record_update.call_args.kwargs)
 
     @patch("alarm_backends.service.access.incident.processor.time.time", return_value=1710000099)
-    @patch("alarm_backends.service.access.incident.processor.api")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshot")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshotDocument", _FakeSnapshotDocument)
     @patch("alarm_backends.service.access.incident.processor.IncidentOperationManager.record_update_incident")
     def test_update_bkfara_status_syncs_new_status_without_received_time(
-        self, mock_record_update, mock_snapshot_model, mock_api, mock_time
+        self, mock_record_update, mock_snapshot_model, mock_time
     ):
         mock_snapshot_model.side_effect = lambda payload: SimpleNamespace(alert_entity_mapping={})
-        mock_api.bk_incident.update_incident_detail = Mock()
+        self.mock_api.bk_incident.update_incident_detail = Mock()
         incident_document = _FakeIncidentDocument(
             incident_id=1001,
             incident_name="故障A",
@@ -331,24 +335,25 @@ class TestAccessIncidentProcessor(SimpleTestCase):
         ):
             self.processor.update_incident(sync_info)
 
-        status_sync_call = mock_api.bk_incident.update_incident_detail.call_args_list[-1]
+        status_sync_call = self.mock_api.bk_incident.update_incident_detail.call_args_list[-1]
         self.assertEqual(status_sync_call.kwargs["assignees"], [])
         self.assertEqual(status_sync_call.kwargs["handlers"], [])
         self.assertEqual(status_sync_call.kwargs["labels"], [])
         self.assertEqual(status_sync_call.kwargs["end_time"], 1710000060)
+        self.assertEqual(status_sync_call.kwargs["bk_biz_id"], 132)
+        self.assertEqual(status_sync_call.kwargs["monitor_document_id"], "17100000001001")
         self.assertNotIn("status", status_sync_call.kwargs)
         self.assertNotIn("bkmonitor_received_time", status_sync_call.kwargs)
         self.assertEqual(incident_document.extra_info["notice_source"], "bkfara")
 
-    @patch("alarm_backends.service.access.incident.processor.api")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshot")
     @patch("alarm_backends.service.access.incident.processor.IncidentSnapshotDocument", _FakeSnapshotDocument)
     @patch("alarm_backends.service.access.incident.processor.IncidentOperationManager.record_update_incident")
     def test_update_bkfara_merge_persists_merge_info_for_existing_incident(
-        self, mock_record_update, mock_snapshot_model, mock_api
+        self, mock_record_update, mock_snapshot_model
     ):
         mock_snapshot_model.side_effect = lambda payload: SimpleNamespace(alert_entity_mapping={})
-        mock_api.bk_incident.update_incident_detail = Mock()
+        self.mock_api.bk_incident.update_incident_detail = Mock()
         incident_document = _FakeIncidentDocument(
             incident_id=1001,
             incident_name="故障A",

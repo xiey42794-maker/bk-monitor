@@ -167,8 +167,11 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             "handlers": incident_document.handlers,
             "labels": incident_document.labels,
         }
-        if self.is_bkfara_notice(sync_info) and mark_received:
-            params["bkmonitor_received_time"] = int(time.time())
+        if self.is_bkfara_notice(sync_info):
+            params["bk_biz_id"] = int(incident_document.bk_biz_id)
+            params["monitor_document_id"] = str(incident_document.id)
+            if mark_received:
+                params["bkmonitor_received_time"] = int(time.time())
         params.update(overrides)
         self.get_incident_api(sync_info).update_incident_detail(**params)
 
